@@ -769,7 +769,11 @@ class SampahnyaApp extends StatelessWidget {
               maxScaleFactor: 1.2,
             ),
           ),
-          child: child ?? const SizedBox.shrink(),
+          child: Listener(
+            behavior: HitTestBehavior.translucent,
+            onPointerUp: (_) => Bgm.instance.retryOnGesture(),
+            child: child ?? const SizedBox.shrink(),
+          ),
         );
       },
       home: const AccountGate(child: SplashScreen()),

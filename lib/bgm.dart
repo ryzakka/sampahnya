@@ -28,6 +28,8 @@ class Bgm with WidgetsBindingObserver {
   bool _inited = false;
   bool _playing = false; // sudah berhasil memutar minimal satu lagu
   bool _muted = false;
+  bool _retrying = false;
+  int _playInFlight = 0;
   bool _pausedByApp = false;
   static const double lobbyVolume = 0.5;
   static const double gameVolume = 0.14; // pelan tapi tetap terdengar
@@ -53,10 +55,22 @@ class Bgm with WidgetsBindingObserver {
   /// pemutaran pertama diblokir autoplay (web), panggilan berikutnya
   /// dari gestur pengguna akan mencoba lagi.
   Future<void> startLobby() async {
-    if (_playing) return;
-    await init();
-    _last = _intro;
-    await _play(_intro);
+    await retryOnGesture();
+  }
+
+  /// Retry after a real user interaction, including on the OAuth screen.
+  /// Preserve the last track and the current lobby/game volume.
+  Future<void> retryOnGesture() async {
+    if (_muted || _retrying || _playInFlight > 0 || _pausedByApp ||
+        _player.state == PlayerState.playing) return;
+    _retrying = true;
+    try {
+      if (!_inited) await init();
+      _last ??= _intro;
+      await _play(_last!);
+    } finally {
+      _retrying = false;
+    }
   }
 
   /// Mulai pertandingan: musik dipelankan (mulus) dan lagu diacak ulang;
@@ -106,12 +120,15 @@ class Bgm with WidgetsBindingObserver {
 
   Future<void> _play(String asset) async {
     if (_muted) return;
+    _playInFlight++;
     try {
       await _player.play(AssetSource(asset));
       _playing = true;
     } catch (e) {
       _playing = false;
       debugPrint('Bgm gagal memutar $asset: $e');
+    } finally {
+      _playInFlight--;
     }
   }
 
