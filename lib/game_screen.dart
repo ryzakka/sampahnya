@@ -15,6 +15,7 @@ import 'bgm.dart';
 import 'sfx.dart';
 import 'game_icons.dart';
 import 'team_mode.dart';
+import 'jejimat.dart';
 
 class GameScreen extends StatefulWidget {
   const GameScreen({super.key, required this.roomId, required this.roomCode});
@@ -972,15 +973,47 @@ class _GameScreenState extends State<GameScreen>
     }
   }
 
+  bool _tickInFlight=false;
+  num _sukma=0;
+  List<Map<String,dynamic>> _sukmaCrystals=[];
+  bool _collectingSukma=false;
+  Future<void> _loadJewelHud() async {
+    try {
+      final data = await Future.wait<dynamic>(<Future<dynamic>>[
+        _db.from('player_sukma').select('energy')
+            .eq('room_id', widget.roomId).eq('player_id', _me).maybeSingle(),
+        _db.from('sukma_crystals').select()
+            .eq('room_id', widget.roomId).eq('player_id', _me)
+            .eq('claimed', false).gt('expires_at', _serverNow.toIso8601String()),
+      ]);
+      if (mounted) {
+        setState(() {
+          _sukma = (data[0] as Map?)?['energy'] as num? ?? 0;
+          _sukmaCrystals = jewelRows(data[1]);
+        });
+      }
+    }catch(_){}
+  }
+  Future<void> _collectCrystal(Map<String,dynamic> c) async {
+    if(_collectingSukma)return;_collectingSukma=true;
+    try{await _db.rpc('collect_sukma_crystal',params:{'p_room':widget.roomId,'p_crystal':c['id']});await _loadJewelHud();}catch(e){_toast(readableError(e),error:true);}finally{_collectingSukma=false;}
+  }
+  Future<void> _openJewels() async {
+    await showModalBottomSheet<void>(context:context,isScrollControlled:true,builder:(ctx)=>SafeArea(child:SizedBox(height:MediaQuery.sizeOf(ctx).height*.80,child:MatchJewelPanel(roomId:widget.roomId))));
+    await _loadJewelHud();
+  }
   Future<void> _tickServer() async {
-    if (_room['status'] == 'finished') return;
+    if (_room['status'] == 'finished' || _tickInFlight) return;
+    _tickInFlight=true;
     try {
       final t0 = DateTime.now();
       final res = await _db.rpc('game_tick', params: {'p_room': widget.roomId});
       final t1 = DateTime.now();
+      if(res['status']=='finished'){await _loadAll();}
       final serverNow = DateTime.parse(res['server_now'] as String);
       final mid = t0.add(t1.difference(t0) ~/ 2);
       _offset = serverNow.difference(mid);
+      await _loadJewelHud();
       // Gudang: bayar hasil pemrosesan ke kas & muat truk yang sudah tiba.
       final mine = _states[_me];
       if (_num(_wh[_me]?['tier']) > 0 &&
@@ -988,7 +1021,7 @@ class _GameScreenState extends State<GameScreen>
           mine['eliminated_at'] == null) {
         _whSettle();
       }
-    } catch (_) {}
+    } catch (_) {} finally { _tickInFlight=false; }
   }
 
   Future<void> _whSettle() async {
@@ -1263,7 +1296,7 @@ class _GameScreenState extends State<GameScreen>
 
   /// Survival masih berjalan & pemain masih hidup (untuk konfirmasi menyerah).
   bool get _survivalLive {
-    if (!(_isSurvival || _isTeamMode) || _room['status'] != 'playing') {
+    if (_room['status'] != 'playing') {
       return false;
     }
     final me = _states[_me];
@@ -1284,16 +1317,7 @@ class _GameScreenState extends State<GameScreen>
         backgroundColor: const Color(0xFF16281F),
         title: const Text('Menyerah?',
             style: TextStyle(color: Colors.white, fontWeight: FontWeight.w900)),
-        content: Text(
-          _isCoop
-              ? 'Kost Anda dianggap tertimbun. Rekan setim tetap bermain; '
-              'skor tim dihitung sampai pemain terakhir tertimbun.'
-              : _isTeam2v2
-              ? 'Kost Anda dianggap tertimbun. Rekan setim tetap bermain.'
-              : 'Kost dianggap tertimbun. Waktu bertahan ${_fmtDur(_elapsedSec)} '
-              'tetap dicatat di papan skor.',
-          style: const TextStyle(color: Colors.white70),
-        ),
+        content: const Text('Menyerah berarti kalah dan tidak memperoleh Kencana. RP Ranked tetap mengikuti hasil. Jika koneksi terputus, Anda dapat melanjutkan sesi dari beranda.'),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(false),
@@ -1314,11 +1338,9 @@ class _GameScreenState extends State<GameScreen>
   }
 
   Future<void> _quitSurvival() async {
-    try {
-      await _db.rpc(_isTeamMode ? 'team_surrender' : 'survival_quit',
-          params: {'p_room': widget.roomId});
-    } catch (_) {}
-    if (mounted) Navigator.of(context).popUntil((r) => r.isFirst);
+    try {await _db.rpc('surrender_match',params:{'p_room':widget.roomId});}
+    catch(e){_toast(readableError(e),error:true);return;}
+    if(mounted){await _loadAll();if(mounted)Navigator.of(context).popUntil((r)=>r.isFirst);}
   }
 
   /// Siklus siang-malam: satu hari penuh = [_dayCycleSec] detik. Diturunkan
@@ -2292,7 +2314,7 @@ class _GameScreenState extends State<GameScreen>
                             ),
                           ),
                         ),
-                      if (hasBar && me != null && me['eliminated_at'] == null)
+                      if (hasBar && me['eliminated_at'] == null)
                         Positioned(
                           right: 12 + pad.right,
                           top: topInset + 40,
@@ -2308,6 +2330,14 @@ class _GameScreenState extends State<GameScreen>
                             ),
                           ),
                         ),
+
+                      if (alive && !finished)
+                        for(final crystal in _sukmaCrystals.where((c)=>_remaining(c['expires_at'])>0))
+                          Positioned(
+                            left: (stage.left+stage.width*(.18+.15*(crystal['position'] as num))).clamp(8.0,max(8.0,screen.width-54)).toDouble(),
+                            top: (stage.top+stage.height*.65+sin(_serverNow.millisecondsSinceEpoch/350)*5).clamp(topInset+12,max(topInset+12,screen.height-bottomInset-64)).toDouble(),
+                            child: Tooltip(message:'Ambil ${crystal['amount']} Sukma',child:InkWell(onTap:()=>_collectCrystal(crystal),child:Container(width:46,height:56,decoration:BoxDecoration(color:const Color(0x99334455),borderRadius:BorderRadius.circular(12),boxShadow:const [BoxShadow(color:Color(0x8842C9FF),blurRadius:18)]),child:Column(mainAxisSize:MainAxisSize.min,children:[JewelArt({'category':'spiritual','rarity':crystal['amount']==15?4:crystal['amount']==7?2:0},size:34),Text('+${crystal['amount']}',style:const TextStyle(color:Colors.white,fontWeight:FontWeight.bold,fontSize:11))])))),
+                          ),
 
                       // 5d) Gelembung peringatan: Lapor Polisi / Bajak Truk, hanya
                       //     saat tersedia, di sisi layar menurut letak rumah lawan.
@@ -4567,6 +4597,8 @@ class _GameScreenState extends State<GameScreen>
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
+        fab(icon: Icons.diamond_outlined,color:Colors.cyanAccent,tip:'Jejimat · Sukma',badge:'${_sukma.floor()}',onTap:_openJewels),
+        const SizedBox(height: 10),
         fab(
           icon: Icons.pets,
           color: Colors.pinkAccent,

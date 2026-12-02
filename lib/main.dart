@@ -18,6 +18,7 @@ import 'perf.dart';
 import 'sfx.dart';
 import 'survival_leaderboard.dart';
 import 'team_mode.dart';
+import 'jejimat.dart';
 
 const supabaseUrl = String.fromEnvironment(
   'SUPABASE_URL',
@@ -36,7 +37,7 @@ const linguisticLogoAsset = 'assets/icon/logo-linguistichegemony.png';
 const embunLogoAsset = 'assets/icon/logo-embun.png';
 
 /// Nomor versi yang tampil di menu dan layar info.
-const appVersion = '1.5.2 (3010:2)';
+const appVersion = '2.0.0-rc.1';
 
 /// Ganti dengan nama Anda / studio Anda.
 const developerName = 'ryzakka';
@@ -771,7 +772,7 @@ class SampahnyaApp extends StatelessWidget {
           child: child ?? const SizedBox.shrink(),
         );
       },
-      home: const SplashScreen(),
+      home: const AccountGate(child: SplashScreen()),
     );
   }
 }
@@ -888,7 +889,7 @@ class _SplashScreenState extends State<SplashScreen>
       PageRouteBuilder<void>(
         transitionDuration: const Duration(milliseconds: 650),
         reverseTransitionDuration: const Duration(milliseconds: 300),
-        pageBuilder: (_, __, ___) => const MainMenu(),
+        pageBuilder: (_, __, ___) => const AccountGate(child: MainMenu()),
         transitionsBuilder: (_, animation, __, child) {
           final c = CurvedAnimation(parent: animation, curve: Curves.easeOutCubic);
           return FadeTransition(
@@ -1248,6 +1249,7 @@ class MainMenu extends StatelessWidget {
                             ],
                           ),
                           const SizedBox(height: 22),
+                          const _AccountMenuActions(),
                           const SizedBox(height: 8),
                           Text(
                             'v$appVersion',
@@ -1436,17 +1438,25 @@ class _LobbyHomeState extends State<LobbyHome>
   @override
   void initState() {
     super.initState();
-    _ensureAnonymousSession();
+    _ensureGoogleSession();
   }
 
-  Future<void> _ensureAnonymousSession() async {
+  bool _ranked = false;
+  Future<void> _ensureGoogleSession() async {
+    final user = _db.auth.currentUser;
+    if(user==null || user.isAnonymous) { if(mounted)setState(()=>_error='Masuk dengan Google terlebih dahulu.'); return; }
     try {
-      if (_db.auth.currentUser == null) {
-        await _db.auth.signInAnonymously();
-      }
-    } catch (e) {
-      if (mounted) setState(() => _error = 'Gagal membuat sesi: $e');
-    }
+      final row=await _db.from('profiles').select('player_name').eq('user_id',user.id).single();
+      if(mounted) _nameController.text=row['player_name'].toString();
+    } catch(e) { if(mounted)setState(()=>_error=_friendlyError(e)); }
+  }
+  Future<void> _browseRanked() async {
+    try {
+      final rows=jewelRows(await _db.rpc('list_ranked_rooms'));
+      if(!mounted)return;
+      final code=await showModalBottomSheet<String>(context:context,builder:(ctx)=>SafeArea(child:ListView(children:[const ListTile(title:Text('Ruangan Ranked publik')),if(rows.isEmpty)const ListTile(title:Text('Belum ada ruangan tersedia.')),for(final row in rows)ListTile(title:Text(modeLabel(row['mode'].toString())),subtitle:Text('${row['players']}/${row['max_players']} pemain'),trailing:Text(row['code'].toString()),onTap:()=>Navigator.pop(ctx,row['code'].toString()))])));
+      if(code!=null&&mounted){_codeController.text=code;await _joinRoom();}
+    }catch(e){if(mounted)setState(()=>_error=_friendlyError(e));}
   }
 
   Future<void> _createRoom([String mode = 'versus']) async {
@@ -1464,13 +1474,13 @@ class _LobbyHomeState extends State<LobbyHome>
     });
 
     try {
-      await _ensureAnonymousSession();
+      await _ensureGoogleSession();
       final user = _db.auth.currentUser;
-      if (user == null) throw Exception('Sesi anonim belum tersedia.');
+      if (user == null || user.isAnonymous) throw Exception('Masuk dengan Google terlebih dahulu.');
 
       // Semua mode (termasuk versus) dibuat lewat RPC: ruangan + baris host
       // dibuat server, klien tidak lagi meng-INSERT langsung ke rooms.
-      final rpcName = (mode == 'versus' || isVariantMode(mode))
+      final rpcName = _ranked && mode != 'coop' ? 'create_ranked_room' : (mode == 'versus' || isVariantMode(mode))
           ? 'create_variant_room'
           : 'create_team_room';
       final id = (await _db.rpc(rpcName,
@@ -1503,6 +1513,7 @@ class _LobbyHomeState extends State<LobbyHome>
 
   /// MODE KESINTASAN (singleplayer): buat ruangan 1 pemain, mulai langsung.
   Future<void> _startSurvival() async {
+    if(_ranked){setState(()=>_error='Survival tersedia di Kasual.');return;}
     final name = _nameController.text.trim();
     if (name.isEmpty) {
       _nameFocus.requestFocus();
@@ -1517,9 +1528,9 @@ class _LobbyHomeState extends State<LobbyHome>
     });
 
     try {
-      await _ensureAnonymousSession();
+      await _ensureGoogleSession();
       final user = _db.auth.currentUser;
-      if (user == null) throw Exception('Sesi anonim belum tersedia.');
+      if (user == null || user.isAnonymous) throw Exception('Masuk dengan Google terlebih dahulu.');
 
       final id = (await _db
           .rpc('create_survival_room', params: {'p_name': name}))
@@ -1583,7 +1594,7 @@ class _LobbyHomeState extends State<LobbyHome>
                         'versus', 'coop', 'team2v2',
                         'juragan', 'blitz', 'noburn', 'nohaul', 'nobh',
                       ])
-                        _modeOption(ctx, m),
+                        if (!_ranked || m != 'coop') _modeOption(ctx, m),
                     ],
                   ),
                 ),
@@ -1660,9 +1671,9 @@ class _LobbyHomeState extends State<LobbyHome>
     });
 
     try {
-      await _ensureAnonymousSession();
+      await _ensureGoogleSession();
       final user = _db.auth.currentUser;
-      if (user == null) throw Exception('Sesi anonim belum tersedia.');
+      if (user == null || user.isAnonymous) throw Exception('Masuk dengan Google terlebih dahulu.');
 
       final result = await _db.rpc(
         'join_room_by_code',
@@ -1963,6 +1974,7 @@ class _LobbyHomeState extends State<LobbyHome>
           const SizedBox(height: 8),
           TextField(
             controller: _nameController,
+            readOnly: true,
             focusNode: _nameFocus,
             maxLength: 18,
             enabled: !_busy,
@@ -1990,6 +2002,11 @@ class _LobbyHomeState extends State<LobbyHome>
           ),
           const SizedBox(height: 16),
           const SizedBox(height: 18),
+          Wrap(spacing: 8, children: [
+            ChoiceChip(label: const Text('Kasual'),selected: !_ranked,onSelected: _busy?null:(_)=>setState(()=>_ranked=false)),
+            ChoiceChip(label: const Text('Ranked'),selected: _ranked,onSelected: _busy?null:(_)=>setState(()=>_ranked=true)),
+            if(_ranked) TextButton.icon(onPressed:_busy?null:_browseRanked,icon:const Icon(Icons.public),label:const Text('Ruangan publik')),
+          ]),
           _buildActionTiles(),
           AnimatedSize(
             duration: const Duration(milliseconds: 250),
@@ -2250,6 +2267,7 @@ class _RoomLobbyState extends State<RoomLobby>
   RealtimeChannel? _channel;
   String? _hostId;
   String _mode = 'versus';
+  bool _roomRanked = false;
   bool _navigated = false;
 
   @override
@@ -2356,13 +2374,14 @@ class _RoomLobbyState extends State<RoomLobby>
     try {
       final room = await _db
           .from('rooms')
-          .select('host_id, status, mode')
+          .select('host_id, status, mode, ranked')
           .eq('id', widget.roomId)
           .single();
       if (!mounted) return;
       setState(() {
         _hostId = room['host_id']?.toString();
         _mode = (room['mode'] ?? 'versus').toString();
+        _roomRanked=room['ranked']==true;
       });
       if (room['status'] == 'playing' && !_navigated) {
         _navigated = true;
@@ -2662,7 +2681,7 @@ class _RoomLobbyState extends State<RoomLobby>
               ),
               if (_mode != 'versus')
                 Text(
-                  '${modeEmoji(_mode)} ${modeLabel(_mode)}',
+                  '${modeEmoji(_mode)} ${modeLabel(_mode)} · ${_roomRanked ? 'Ranked' : 'Kasual'}',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(
@@ -3337,4 +3356,24 @@ class _RoomLobbyState extends State<RoomLobby>
       ),
     );
   }
+}
+class _AccountMenuActions extends StatelessWidget {
+  const _AccountMenuActions();
+  Future<void> _resume(BuildContext context) async {
+    try {
+      final rows = jewelRows(await jewelDb.rpc('resume_match'));
+      if (!context.mounted) return;
+      if (rows.isEmpty) { ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Tidak ada sesi aktif.'))); return; }
+      final row=rows.first;
+      final profile=await jewelDb.from('profiles').select('player_name').eq('user_id',jewelDb.auth.currentUser!.id).single();
+      if(!context.mounted)return;
+      await Navigator.of(context).push(MaterialPageRoute(builder:(_)=>row['status']=='playing'?GameScreen(roomId:row['id'].toString(),roomCode:row['code'].toString()):RoomLobby(roomId:row['id'].toString(),roomCode:row['code'].toString(),playerName:profile['player_name'].toString())));
+    } catch(e){if(context.mounted)jewelNotice(context,e);}
+  }
+  @override Widget build(BuildContext context)=>Wrap(alignment:WrapAlignment.center,spacing:8,runSpacing:8,children:[
+    OutlinedButton.icon(onPressed:()=>Navigator.of(context).push(MaterialPageRoute(builder:(_)=>const JewelShop())),icon:const Icon(Icons.diamond_outlined),label:const Text('Balai Jejimat')),
+    OutlinedButton.icon(onPressed:()=>Navigator.of(context).push(MaterialPageRoute(builder:(_)=>const AccountStats())),icon:const Icon(Icons.emoji_events_outlined),label:const Text('Profil & Rank')),
+    TextButton.icon(onPressed:()=>_resume(context),icon:const Icon(Icons.restore),label:const Text('Lanjutkan sesi')),
+    TextButton.icon(onPressed:()async{Navigator.of(context).popUntil((r)=>r.isFirst);await jewelDb.auth.signOut();},icon:const Icon(Icons.logout),label:const Text('Keluar akun')),
+  ]);
 }
